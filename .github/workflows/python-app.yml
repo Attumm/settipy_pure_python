@@ -33,5 +33,5 @@ jobs:
         run: |
           uv venv --python "${{ matrix.python-version }}"
           uv pip install pylama "setuptools<81"
-          .venv/bin/pylama . -i E501
+          .venv/bin/pylama settipy.py tests.py example.py setup.py -i E501
           .venv/bin/python -m unittest discover
