@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 
@@ -480,6 +481,91 @@ class TestTypes(unittest.TestCase):
                 # Assert Dict
                 self.assertDictEqual(expected_dict, setpy["e"])
                 self.assertDictEqual(expected_dict_list, setpy["f"])
+
+
+class TestQuirksAndPolish(unittest.TestCase):
+
+    def setUp(self):
+        importlib.reload(settipy)
+
+    def test_verbose_prints_resolved_values_without_debug_noise_or_secrets(self):
+        setpy = settipy.settipy
+        patched_argv = ["./foo.py", "--CLI_VAR=from_cli", "--settipy-verbose"]
+        patched_environ = {"ENV_VAR": "from_env", "SECRET_PW": "s3cr3t"}
+        buf = io.StringIO()
+
+        with mock.patch.object(sys, "argv", patched_argv):
+            with mock.patch.dict(os.environ, patched_environ, clear=True):
+                with mock.patch("sys.stdout", buf):
+                    setpy.set("CLI_VAR", "default_cli", "cli var")
+                    setpy.set("ENV_VAR", "default_env", "env var")
+                    setpy.set("DEF_VAR", "default_only", "def var")
+                    setpy.set("SECRET_PW", "default_pw", "pw var", password=True)
+                    setpy.parse()
+
+        output = buf.getvalue()
+        self.assertNotIn("False True", output)
+        self.assertNotIn("True False", output)
+        self.assertIn("starting ./foo.py with vars:", output)
+        self.assertIn("\t-CLI_VAR: from_cli", output)
+        self.assertIn("\t-ENV_VAR: from_env", output)
+        self.assertIn("\t-DEF_VAR: default_only", output)
+        self.assertNotIn("SECRET_PW", output)
+        self.assertNotIn("s3cr3t", output)
+
+    def test_validation_does_not_short_circuit_and_shows_allowed_options(self):
+        setpy = settipy.settipy
+        patched_argv = ["./foo.py", "--TRIGGER=1", "--MODE=invalid"]
+        patched_environ = {}
+        buf = io.StringIO()
+
+        with mock.patch.object(sys, "argv", patched_argv):
+            with mock.patch.dict(os.environ, patched_environ, clear=True):
+                with mock.patch("sys.stdout", buf):
+                    setpy.set("REQUIRED_VAR", "", "must provide", should=True)
+                    setpy.set("TRIGGER", "", "trigger flag")
+                    setpy.set("DEPENDENT_VAR", "", "needed with trigger", should_if=["TRIGGER"])
+                    setpy.set("MODE", "dev", "deploy mode", options=["dev", "staging", "prod"])
+
+                    with self.assertRaises(SystemExit) as ctx:
+                        setpy.parse()
+                    self.assertEqual(1, ctx.exception.code)
+
+        output = buf.getvalue()
+        self.assertIn("flag: REQUIRED_VAR must provide: should be set", output)
+        self.assertIn("flag: DEPENDENT_VAR if one of the following flags are set then this flag must be set", output)
+        self.assertIn("flag: MODE invalid: is not part of allowed options ['dev', 'staging', 'prod']", output)
+
+    def test_cli_equals_syntax_all_types(self):
+        setpy = settipy.settipy
+        patched_argv = [
+            "./foo.py",
+            "-str_flag=hello=world",
+            "--int_flag=-42",
+            "--bool_false=false",
+            "-bool_true=YES",
+            "--bool_bare",
+            "-list_flag=x,y,z",
+            "--dict_flag=k1:v1;k2:v2",
+        ]
+        with mock.patch.object(sys, "argv", patched_argv):
+            with mock.patch.dict(os.environ, {}, clear=True):
+                setpy.set("str_flag", "def", "msg")
+                setpy.set_int("int_flag", 0, "msg")
+                setpy.set_bool("bool_false", True, "msg")
+                setpy.set_bool("bool_true", False, "msg")
+                setpy.set_bool("bool_bare", False, "msg")
+                setpy.set_list("list_flag", [], "msg")
+                setpy.set_dict("dict_flag", {}, "msg")
+                setpy.parse()
+
+                self.assertEqual("hello=world", setpy["str_flag"])
+                self.assertEqual(-42, setpy["int_flag"])
+                self.assertFalse(setpy["bool_false"])
+                self.assertTrue(setpy["bool_true"])
+                self.assertTrue(setpy["bool_bare"])
+                self.assertEqual(["x", "y", "z"], setpy["list_flag"])
+                self.assertEqual({"k1": "v1", "k2": "v2"}, setpy["dict_flag"])
 
 
 if __name__ == '__main__':

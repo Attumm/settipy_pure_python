@@ -2,15 +2,9 @@ import os
 import sys
 
 
-class Settipy():
-    """
-        >>> type("").__name__
-        'str'
-        >>> type(1).__name__
-        'int'
-        >>> type(True).__name__
-        'bool'
-    """
+class Settipy:
+    """Manage configuration settings across CLI flags, environment variables, and defaults."""
+
     def __init__(self):
         self.data = {}
         self.parsed = False
@@ -55,7 +49,6 @@ class Settipy():
         for item in v.split(item_sep):
             key, value = item.split(key_sep)
             result[key] = value
-
         return result
 
     def _to_dict_list(self, v, flag):
@@ -67,21 +60,21 @@ class Settipy():
         return result
 
     def _truthiness(self, v, flag):
-        return v in self.truthy
+        return str(v).lower() in self.truthy
 
     def _cast(self, v, flag):
         type_ = self.data_type[flag]
         return self.casters[type_](v, flag)
 
     def _set(self, flag_name, default, message, type_, should, should_if, options, password):
-
         self.data[flag_name] = default
         self.data_type[flag_name] = type_
         self.messages[flag_name] = message
         if should:
             self.should_be_set[flag_name] = default
         if options:
-            self.options[flag_name] = set(options)
+            opts = list(options)
+            self.options[flag_name] = [x for i, x in enumerate(opts) if x not in opts[:i]]
         if password:
             self.password_fields[flag_name] = True
         if should_if:
@@ -129,20 +122,30 @@ class Settipy():
     def _parse_cli(self, pos):
         pos += 1
         result = sys.argv[pos] if len(sys.argv) > pos else ""
-        if result[:1] == "-" or result[:2] == "--":
+        if result[:1] == "-":
             result = ""
         return result
 
     def _get_cli_var(self, flag):
-        if "-" + flag in sys.argv:
-            pos = sys.argv.index("-" + flag)
-            return self._parse_cli(pos), True
+        single = "-" + flag
+        double = "--" + flag
+        single_eq = single + "="
+        double_eq = double + "="
 
-        if "--" + flag in sys.argv:
-            pos = sys.argv.index("--" + flag)
-            return self._parse_cli(pos), True
-
-        return None, False
+        found = False
+        value = None
+        for idx in range(1, len(sys.argv)):
+            arg = sys.argv[idx]
+            if arg == single or arg == double:
+                value = self._parse_cli(idx)
+                found = True
+            elif arg.startswith(double_eq):
+                value = arg[len(double_eq):]
+                found = True
+            elif arg.startswith(single_eq):
+                value = arg[len(single_eq):]
+                found = True
+        return value, found
 
     def _handle_env_vars(self):
         for flag in self.data.keys():
@@ -168,15 +171,12 @@ class Settipy():
             sys.exit()
 
     def _handle_should(self):
-        """If value "should" be set, we expect the value or exit the program with error.
-        This will allow devs, admins to handle the issue at startup.
-        """
-
+        """Ensure all flags marked should=True were explicitly provided via env or CLI."""
         success = True
         if not self.should_be_set:
             return success
 
-        for flag, value in self.should_be_set.items():
+        for flag in self.should_be_set:
             if flag in self.data_set:
                 continue
             success = False
@@ -187,9 +187,7 @@ class Settipy():
         return success
 
     def _handle_conditional_should(self):
-        """If value "should" be set, we expect the value or exit the program with error.
-        This will allow devs, admins to handle the issue at startup.
-        """
+        """Ensure flags with should_if prerequisites are set whenever all prerequisites are set."""
         success = True
         if not self.conditional_should:
             return success
@@ -213,16 +211,17 @@ class Settipy():
             if value not in allowed_options:
                 success = False
                 if not self.test_mode:
-                    print(f"flag: {flag} {value}: is not part of allowed options")
+                    print(f"flag: {flag} {value}: is not part of allowed options {allowed_options}")
         return success
 
     def _handle_print(self):
-        if self.print_at_startup or "--settipy-verbose" in sys.argv:
-            print(self.print_at_startup, "--settipy-verbose" in sys.argv)
-            print(f"starting {sys.argv[0]} with vars:")
-            for flag, default in self.data.items():
+        verbose_val, verbose_found = self._get_cli_var("settipy-verbose")
+        cli_verbose = verbose_found and self._truthiness(verbose_val, "settipy-verbose")
+        if self.print_at_startup or cli_verbose:
+            print("starting {} with vars:".format(sys.argv[0]))
+            for flag, value in self.data.items():
                 if not self.password_fields.get(flag):
-                    print(f"\t-{flag}: {default}")
+                    print(f"\t-{flag}: {value}")
 
     def _handle_clean(self):
         self.data_type = None
@@ -238,7 +237,7 @@ class Settipy():
         self.options = None
         self.password_fields = None
 
-    def parse(self, verbose: bool = {}) -> None:
+    def parse(self, verbose: bool = False) -> None:
         if verbose:
             self.print_at_startup = True
 
@@ -246,13 +245,14 @@ class Settipy():
             raise Exception("There is a saying... If you're parsed you can't be parsed again")
 
         self._handle_help()
-        self._handle_print()
         self._handle_env_vars()
         self._handle_cli_vars()
-        succeded = self._handle_should()
-        succeded = succeded and self._handle_conditional_should()
-        succeded = succeded and self._handle_options()
-        if not succeded:
+        self._handle_print()
+
+        should_ok = self._handle_should()
+        conditional_ok = self._handle_conditional_should()
+        options_ok = self._handle_options()
+        if not (should_ok and conditional_ok and options_ok):
             if self.test_mode:
                 raise Exception
             sys.exit(1)
